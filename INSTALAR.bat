@@ -40,8 +40,16 @@ if not exist "dist\Cuaderno_Profesor.exe" (
 
 echo.
 echo [3/3] Organizando archivos y creando acceso directo en el Escritorio...
+taskkill /F /IM Cuaderno_Profesor.exe >nul 2>&1
 if not exist "Aplicacion_Lista" mkdir "Aplicacion_Lista"
 move /Y "dist\Cuaderno_Profesor.exe" "Aplicacion_Lista\Cuaderno_Profesor.exe" >nul
+if %errorlevel% neq 0 (
+    color 4F
+    echo [ERROR] No se pudo reemplazar Aplicacion_Lista\Cuaderno_Profesor.exe.
+    echo Cierra el programa si esta abierto y vuelve a intentarlo.
+    pause
+    exit /b
+)
 xcopy /E /I /Y "Asignaturas_Excel" "Aplicacion_Lista\Asignaturas_Excel" >nul
 
 rmdir /S /Q build >nul 2>&1

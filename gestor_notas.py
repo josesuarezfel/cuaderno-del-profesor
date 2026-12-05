@@ -20,7 +20,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 # ---------------------------------------------------------------------------
 # Configuración global, versión y rutas
 # ---------------------------------------------------------------------------
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 GITHUB_REPO = "josesuarezfel/cuaderno-del-profesor"
 GITHUB_API_LATEST = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 MAX_BACKUPS = 5
@@ -495,7 +495,8 @@ class DialogoConfirmar(BaseModalDialog):
                 texto_cancelar, lambda: self.cerrar("cancelar"), width=95
             ).pack(side="right", padx=(0, 8))
 
-        self.bind("<Return>", lambda _e: self.cerrar("confirmar"))
+        if not peligro:
+            self.bind("<Return>", lambda _e: self.cerrar("confirmar"))
 
 
 class DialogoMensaje(BaseModalDialog):
@@ -1472,12 +1473,17 @@ class DialogoActualizacion(BaseModalDialog):
         bat_path = os.path.join(tempfile.gettempdir(), "actualizar_cuaderno_profesor.bat")
         script = (
             "@echo off\r\n"
+            "chcp 65001 >nul\r\n"
             "setlocal\r\n"
+            "set /a intentos=0\r\n"
             ":espera\r\n"
+            "set /a intentos+=1\r\n"
+            "if %intentos% gtr 25 goto fin\r\n"
             "ping 127.0.0.1 -n 2 >nul\r\n"
             f'move /Y "{exe_nuevo}" "{exe_actual}" >nul 2>&1\r\n'
             "if errorlevel 1 goto espera\r\n"
             f'start "" "{exe_actual}"\r\n'
+            ":fin\r\n"
             'del "%~f0"\r\n'
         )
         try:
@@ -1527,6 +1533,7 @@ class GestorNotasApp(ctk.CTk):
         self.orden_columna = None      # None | "nombre" | "media" | "aporte" | ("eval", str)
         self.orden_asc = True
         self._historial_undo = []      # [(evals, alumnos, descripcion), ...]
+        self._entry_renombrando = None
         self._actualizacion_disponible = None
 
         self._construir_interfaz()
@@ -2029,12 +2036,18 @@ class GestorNotasApp(ctk.CTk):
         return "break"
 
     def _atajo_deshacer(self):
-        # No interferir si hay un diálogo modal abierto o el foco está en el buscador
+        # No interferir si hay un diálogo modal abierto, buscador o renombrado en línea
         if self.grab_current() is not None:
             return
         try:
             enfocado = self.focus_get()
             if enfocado == self.entry_buscar._entry:
+                return
+            if (
+                self._entry_renombrando is not None
+                and self._entry_renombrando.winfo_exists()
+                and enfocado == self._entry_renombrando._entry
+            ):
                 return
         except Exception:
             pass
@@ -2549,6 +2562,23 @@ class GestorNotasApp(ctk.CTk):
             return
 
         nombre_base = os.path.splitext(os.path.basename(ruta))[0]
+        existentes = {e.lower() for e in self._obtener_asignaturas_en_disco()}
+        if nombre_base.lower() in existentes:
+            res = DialogoConfirmar(
+                self,
+                titulo="Sobrescribir asignatura",
+                mensaje=(
+                    f"Ya existe una asignatura llamada «{nombre_base}».\n"
+                    "¿Quieres reemplazarla con el archivo importado?\n"
+                    "(Se guardará una copia previa en Historial)."
+                ),
+                texto_confirmar="Reemplazar",
+                texto_cancelar="Cancelar",
+                peligro=True,
+            ).esperar()
+            if res != "confirmar":
+                return
+
         try:
             self._leer_desde_excel(ruta)
         except Exception as e:
@@ -2614,12 +2644,14 @@ class GestorNotasApp(ctk.CTk):
     # -----------------------------------------------------------------------
     def _leer_desde_excel(self, ruta):
         wb = openpyxl.load_workbook(ruta, data_only=True)
+        nuevas_evals = []
+        nuevos_alumnos = []
         try:
             ws = wb.active
-            self.evaluaciones = []
-            self.alumnos = []
 
             if ws.max_row < 1 or ws.max_column < 1:
+                self.evaluaciones = []
+                self.alumnos = []
                 return
 
             celda_a2 = str(ws.cell(row=2, column=1).value or "").strip().lower()
@@ -2656,7 +2688,7 @@ class GestorNotasApp(ctk.CTk):
                         )
                     except (ValueError, TypeError):
                         peso = 0.0
-                self.evaluaciones.append({"nombre": titulo_str, "peso": peso})
+                nuevas_evals.append({"nombre": titulo_str, "peso": peso})
 
             fila_inicio_alumnos = 3 if tiene_fila_pesos else 2
             for row in range(fila_inicio_alumnos, ws.max_row + 1):
@@ -2664,7 +2696,7 @@ class GestorNotasApp(ctk.CTk):
                 if not nombre_alumno or not str(nombre_alumno).strip():
                     continue
                 notas_alumno = {}
-                for idx, ev in enumerate(self.evaluaciones):
+                for idx, ev in enumerate(nuevas_evals):
                     val = ws.cell(row=row, column=idx + 2).value
                     try:
                         notas_alumno[ev["nombre"]] = (
@@ -2672,11 +2704,14 @@ class GestorNotasApp(ctk.CTk):
                         )
                     except (ValueError, TypeError):
                         notas_alumno[ev["nombre"]] = 0.0
-                self.alumnos.append(
+                nuevos_alumnos.append(
                     {"nombre": str(nombre_alumno).strip(), "notas": notas_alumno}
                 )
         finally:
             wb.close()
+
+        self.evaluaciones = nuevas_evals
+        self.alumnos = nuevos_alumnos
 
     def _guardar_excel(self, silencioso=False):
         if not self.asignatura_actual:
@@ -3532,6 +3567,7 @@ class GestorNotasApp(ctk.CTk):
         ent.pack(fill="x")
         ent.focus_set()
         ent.select_range(0, "end")
+        self._entry_renombrando = ent
 
         finalizado = {"done": False}
 
@@ -3540,15 +3576,21 @@ class GestorNotasApp(ctk.CTk):
                 return
             finalizado["done"] = True
             contenedor._editando = False
+            if self._entry_renombrando is ent:
+                self._entry_renombrando = None
+            if not ent.winfo_exists():
+                return
             nuevo = ent.get().strip()
             ent.destroy()
             if guardar and nuevo and nuevo != alumno["nombre"]:
                 self._registrar_undo(f"renombrar a {alumno['nombre']}")
                 alumno["nombre"] = nuevo
-                lbl_nom.configure(text=nuevo)
+                if lbl_nom.winfo_exists():
+                    lbl_nom.configure(text=nuevo)
                 self._marcar_sin_guardar(True)
                 self._mostrar_toast("Nombre de alumno actualizado", tipo="info")
-            lbl_nom.pack(fill="x")
+            if lbl_nom.winfo_exists():
+                lbl_nom.pack(fill="x")
 
         ent.bind("<Return>", lambda _e: cerrar_edicion(True))
         ent.bind("<KP_Enter>", lambda _e: cerrar_edicion(True))
