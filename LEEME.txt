@@ -1,0 +1,36 @@
+=============================================================
+  CUADERNO DEL PROFESOR - GUIA RAPIDA DE INSTALACION (2 PASOS)
+=============================================================
+
+1. Descomprime toda esta carpeta ZIP en una ubicacion fija de tu PC
+   (por ejemplo, dentro de "Documentos\Cuaderno_Profesor").
+
+2. Haz doble clic sobre el archivo:  INSTALAR.bat
+
+   ¿Que hara ese archivo automaticamente?
+   - Instalara las librerias necesarias.
+   - Compilara el programa en un ejecutable local (.exe).
+   - Creara un acceso directo llamado "Cuaderno del Profesor"
+     directamente en tu Escritorio.
+
+NOTA: Si al ejecutar INSTALAR.bat te avisa de que no tienes Python
+instalado, descargalo desde https://www.python.org/downloads/
+y asegurate de marcar la casilla "Add Python to PATH" en la primera
+pantalla del instalador.
+
+-------------------------------------------------------------
+FUNCIONES INCLUIDAS PARA EL PROFESOR
+-------------------------------------------------------------
+- Multiasignatura: Cambia de curso o asignatura en un clic.
+- Calculo dual: Muestra la media sobre 10 de tu parte y cuantos
+  puntos aporta al total de la asignatura (ideal si compartes
+  asignatura con otro docente).
+- Pegado rapido de alumnos: Pulsa "+ Añadir Alumnos" y pega toda
+  la lista de clase de golpe (uno por linea).
+- Edicion flexible: Cambia nombres o porcentajes (%) de pruebas
+  en cualquier momento desde "Editar Pesos / Pruebas" sin perder
+  las notas ya puestas.
+- Estadisticas en vivo: En la barra inferior ves la media de la
+  clase, el numero y porcentaje de aprobados y suspensos.
+- Importacion inteligente: Puedes importar tanto archivos Excel
+  creados por el programa como listados de alumnos normales.

@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# PyInstaller y compilación local
+build/
+dist/
+*.spec
+Aplicacion_Lista/
+*.zip
+Cuaderno_Profesor_nuevo.exe
+
+# Privacidad: nunca subir Excels reales de alumnos (solo el ejemplo)
+Asignaturas_Excel/*.xlsx
+!Asignaturas_Excel/Ejemplo_Asignatura_Parcial.xlsx
+Asignaturas_Excel/~$*

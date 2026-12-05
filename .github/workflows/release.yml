@@ -1,0 +1,64 @@
+name: Build and Release Windows EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Versión de la release (ej. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install customtkinter openpyxl pyinstaller
+
+      - name: Build Cuaderno_Profesor.exe
+        run: |
+          python -m PyInstaller --noconsole --onefile --icon="icono.ico" --add-data "icono.ico;." --collect-all customtkinter --name="Cuaderno_Profesor" gestor_notas.py
+
+      - name: Package installer ZIP
+        shell: pwsh
+        run: |
+          $zip = "Cuaderno_Profesor_Instalador_Moderno.zip"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::Open((Join-Path $PWD $zip), 'Create')
+          foreach ($f in @('gestor_notas.py', 'icono.ico', 'INSTALAR.bat', 'LEEME.txt')) {
+            if (Test-Path $f) {
+              [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $PWD $f), $f) | Out-Null
+            }
+          }
+          $sample = "Asignaturas_Excel\Ejemplo_Asignatura_Parcial.xlsx"
+          if (Test-Path $sample) {
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $PWD $sample), $sample) | Out-Null
+          }
+          $archive.Dispose()
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: "Cuaderno del Profesor ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          generate_release_notes: true
+          files: |
+            dist/Cuaderno_Profesor.exe
+            Cuaderno_Profesor_Instalador_Moderno.zip
