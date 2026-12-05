@@ -18,7 +18,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 # ---------------------------------------------------------------------------
 # Configuración global, versión y rutas
 # ---------------------------------------------------------------------------
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 GITHUB_REPO = "josesuarezfel/cuaderno-del-profesor"
 GITHUB_API_LATEST = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
@@ -566,6 +566,136 @@ class DialogoNuevaAsignatura(BaseModalDialog):
             self.mostrar_error("Ya existe una asignatura con ese nombre.")
             return
         self.cerrar(limpio)
+
+
+class DialogoDuplicarAsignatura(BaseModalDialog):
+    """Diálogo Fluent para duplicar la estructura de pruebas y pesos (con o sin alumnos)."""
+
+    def __init__(self, parent, origen, existentes, n_pruebas, n_alumnos):
+        super().__init__(
+            parent,
+            titulo="Duplicar asignatura",
+            subtitulo=(
+                f"Crea una nueva asignatura a partir de «{origen}» "
+                f"({n_pruebas} pruebas, {n_alumnos} alumnos)."
+            ),
+            ancho=485,
+            alto=405,
+        )
+        self.existentes = {e.lower() for e in existentes}
+
+        ctk.CTkLabel(
+            self.body,
+            text="Nombre de la nueva asignatura",
+            font=font(12, "bold"),
+            text_color=PALETTE["text_secondary"],
+            anchor="w",
+        ).pack(fill="x", pady=(4, 5))
+
+        self.entry = ctk.CTkEntry(
+            self.body,
+            height=36,
+            corner_radius=8,
+            border_width=1,
+            fg_color=PALETTE["input_bg"],
+            border_color=PALETTE["input_border"],
+            text_color=PALETTE["text"],
+            font=font(13),
+            placeholder_text="Ej. Matemáticas 3ºB",
+        )
+        sugerido = f"{origen} - Copia"
+        self.entry.insert(0, sugerido)
+        self.entry.pack(fill="x")
+        self.entry.bind(
+            "<FocusIn>",
+            lambda _e: self.entry.configure(border_color=PALETTE["input_focus"], border_width=2),
+        )
+        self.entry.bind(
+            "<FocusOut>",
+            lambda _e: self.entry.configure(border_color=PALETTE["input_border"], border_width=1),
+        )
+        self.entry.bind("<KeyRelease>", lambda _e: self.limpiar_error())
+        self.entry.bind("<Return>", lambda _e: self._confirmar())
+
+        ctk.CTkLabel(
+            self.body,
+            text="Contenido a copiar",
+            font=font(12, "bold"),
+            text_color=PALETTE["text_secondary"],
+            anchor="w",
+        ).pack(fill="x", pady=(14, 6))
+
+        self.var_modo = tk.StringVar(value="solo_estructura")
+        opciones = [
+            (
+                "solo_estructura",
+                "Solo pruebas y pesos (sin alumnos)",
+                "Ideal para crear otro grupo (ej. 3ºA → 3ºB) sin repetir los pesos.",
+            ),
+            (
+                "alumnos_sin_notas",
+                "Pruebas, pesos y alumnos (notas a 0)",
+                "Conserva el mismo listado de clase listo para una nueva evaluación.",
+            ),
+            (
+                "completa",
+                "Copia completa (pruebas, alumnos y notas)",
+                "Duplica exactamente todo el contenido actual.",
+            ),
+        ]
+
+        for valor, titulo_op, desc_op in opciones:
+            tarjeta = ctk.CTkFrame(
+                self.body,
+                fg_color=PALETTE["subtle"],
+                border_width=1,
+                border_color=PALETTE["border"],
+                corner_radius=8,
+            )
+            tarjeta.pack(fill="x", pady=(0, 6))
+
+            rb = ctk.CTkRadioButton(
+                tarjeta,
+                text=titulo_op,
+                variable=self.var_modo,
+                value=valor,
+                font=font(12, "bold"),
+                text_color=PALETTE["text"],
+                fg_color=PALETTE["primary"],
+                hover_color=PALETTE["primary_hover"],
+                border_color=PALETTE["border_strong"],
+                radiobutton_width=16,
+                radiobutton_height=16,
+            )
+            rb.pack(anchor="w", padx=10, pady=(7, 1))
+
+            lbl_d = ctk.CTkLabel(
+                tarjeta,
+                text=desc_op,
+                font=font(11),
+                text_color=PALETTE["text_muted"],
+                anchor="w",
+            )
+            lbl_d.pack(anchor="w", padx=(32, 10), pady=(0, 7))
+            lbl_d.bind("<Button-1>", lambda _e, v=valor: self.var_modo.set(v))
+
+        self.after(40, lambda: (self.entry.focus_set(), self.entry.select_range(0, "end")))
+
+        self.boton_primario("Duplicar", self._confirmar, width=125).pack(side="right")
+        self.boton_secundario("Cancelar", self.cerrar, width=95).pack(side="right", padx=(0, 8))
+
+    def _confirmar(self):
+        bruto = self.entry.get().strip()
+        limpio = "".join(
+            c for c in bruto if c.isalnum() or c in (" ", "-", "_", "º", "ª")
+        ).strip()
+        if not limpio:
+            self.mostrar_error("Introduce un nombre válido para la nueva asignatura.")
+            return
+        if limpio.lower() in self.existentes:
+            self.mostrar_error("Ya existe una asignatura con ese nombre.")
+            return
+        self.cerrar({"nombre": limpio, "modo": self.var_modo.get()})
 
 
 class DialogoAnadirAlumnos(BaseModalDialog):
@@ -1263,7 +1393,7 @@ class GestorNotasApp(ctk.CTk):
 
         self.title("Cuaderno del Profesor")
         self.geometry("1260x760")
-        self.minsize(1080, 620)
+        self.minsize(1120, 620)
         self.configure(fg_color=PALETTE["canvas"])
 
         aplicar_icono_ventana(self)
@@ -1282,6 +1412,9 @@ class GestorNotasApp(ctk.CTk):
         self._toast_job = None
         self._bloqueo_combo = False
         self._texto_busqueda = ""
+        self.filtro_estado = "todos"   # "todos" | "aprobados" | "suspensos"
+        self.orden_columna = None      # None | "nombre" | "media" | "aporte" | ("eval", str)
+        self.orden_asc = True
         self._actualizacion_disponible = None
 
         self._construir_interfaz()
@@ -1335,7 +1468,7 @@ class GestorNotasApp(ctk.CTk):
 
         self.combo_asignaturas = ctk.CTkComboBox(
             left_grp,
-            width=210,
+            width=195,
             height=34,
             corner_radius=8,
             border_width=1,
@@ -1355,17 +1488,22 @@ class GestorNotasApp(ctk.CTk):
         self.combo_asignaturas.pack(side="left", padx=(0, 8))
 
         self._crear_boton_secundario(
-            left_grp, "+ Nueva", self._nueva_asignatura, width=82
+            left_grp, "+ Nueva", self._nueva_asignatura, width=78
         ).pack(side="left", padx=(0, 6))
 
+        self.btn_duplicar_asignatura = self._crear_boton_secundario(
+            left_grp, "Duplicar", self._duplicar_asignatura, width=76
+        )
+        self.btn_duplicar_asignatura.pack(side="left", padx=(0, 6))
+
         self._crear_boton_secundario(
-            left_grp, "Importar", self._importar_excel, width=82
+            left_grp, "Importar", self._importar_excel, width=78
         ).pack(side="left", padx=(0, 6))
 
         self.btn_eliminar_asignatura = ctk.CTkButton(
             left_grp,
             text="Eliminar",
-            width=78,
+            width=74,
             height=34,
             corner_radius=8,
             font=font(13),
@@ -1682,6 +1820,39 @@ class GestorNotasApp(ctk.CTk):
             command=self._limpiar_busqueda,
         )
 
+        # Pills de filtro rápido (Todos · Aprobados · Suspensos)
+        filtro_bar = ctk.CTkFrame(
+            toolbar,
+            fg_color=PALETTE["subtle"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            corner_radius=8,
+            height=34,
+        )
+        filtro_bar.pack(side="right", padx=(0, 10))
+
+        self._botones_filtro = {}
+        for clave, texto_btn, ancho_btn in [
+            ("todos", "Todos", 62),
+            ("aprobados", "Aprobados", 86),
+            ("suspensos", "Suspensos", 86),
+        ]:
+            btn_f = ctk.CTkButton(
+                filtro_bar,
+                text=texto_btn,
+                width=ancho_btn,
+                height=26,
+                corner_radius=6,
+                font=font(12),
+                fg_color="transparent",
+                hover_color=PALETTE["btn_sec_hover"],
+                text_color=PALETTE["text_secondary"],
+                command=lambda c=clave: self._establecer_filtro_estado(c),
+            )
+            btn_f.pack(side="left", padx=3, pady=3)
+            self._botones_filtro[clave] = btn_f
+        self._refrescar_estilos_filtro()
+
         ctk.CTkFrame(self.tabla_card, height=1, fg_color=PALETTE["border"]).pack(fill="x")
 
         # Área de tabla con scroll 2D automático
@@ -1942,6 +2113,9 @@ class GestorNotasApp(ctk.CTk):
             self._bloqueo_combo = False
 
         if archivos:
+            self.btn_duplicar_asignatura.configure(
+                state="normal", text_color=PALETTE["btn_sec_text"]
+            )
             self.btn_eliminar_asignatura.configure(
                 state="normal", text_color=PALETTE["btn_sec_text"]
             )
@@ -1951,6 +2125,9 @@ class GestorNotasApp(ctk.CTk):
             self.asignatura_actual = None
             self.evaluaciones = []
             self.alumnos = []
+            self.btn_duplicar_asignatura.configure(
+                state="disabled", text_color=PALETTE["text_muted"]
+            )
             self.btn_eliminar_asignatura.configure(
                 state="disabled", text_color=PALETTE["text_muted"]
             )
@@ -1987,6 +2164,10 @@ class GestorNotasApp(ctk.CTk):
             self.alumnos = []
 
         self._limpiar_busqueda(renderizar=False)
+        self.filtro_estado = "todos"
+        self.orden_columna = None
+        self.orden_asc = True
+        self._refrescar_estilos_filtro()
         self._marcar_sin_guardar(False)
         self.lbl_archivo_activo.configure(text=f"Archivo: {nombre}.xlsx")
         self.tabla.reiniciar_posicion()
@@ -2006,6 +2187,47 @@ class GestorNotasApp(ctk.CTk):
         self._guardar_excel(silencioso=True)
         self._cargar_lista_asignaturas(seleccionar=nombre)
         self._mostrar_toast(f"Asignatura «{nombre}» creada", tipo="success")
+
+    def _duplicar_asignatura(self):
+        if not self.asignatura_actual:
+            self._mostrar_toast("No hay ninguna asignatura seleccionada", tipo="warning")
+            return
+        if not self._confirmar_cambios_pendientes("duplicar la asignatura"):
+            return
+
+        origen = self.asignatura_actual
+        existentes = self._obtener_asignaturas_en_disco()
+        res = DialogoDuplicarAsignatura(
+            self, origen, existentes, len(self.evaluaciones), len(self.alumnos)
+        ).esperar()
+        if not res:
+            return
+
+        nuevo_nombre = res["nombre"]
+        modo = res["modo"]
+        evals_copia = [{"nombre": e["nombre"], "peso": e["peso"]} for e in self.evaluaciones]
+
+        if modo == "solo_estructura":
+            alumnos_copia = []
+        elif modo == "alumnos_sin_notas":
+            alumnos_copia = [
+                {
+                    "nombre": a["nombre"],
+                    "notas": {e["nombre"]: 0.0 for e in evals_copia},
+                }
+                for a in self.alumnos
+            ]
+        else:
+            alumnos_copia = [
+                {"nombre": a["nombre"], "notas": dict(a["notas"])} for a in self.alumnos
+            ]
+
+        self.asignatura_actual = nuevo_nombre
+        self.evaluaciones = evals_copia
+        self.alumnos = alumnos_copia
+        self._guardar_excel(silencioso=True)
+        self._cargar_lista_asignaturas(seleccionar=nuevo_nombre)
+        self._mostrar_toast(f"Asignatura «{nuevo_nombre}» duplicada", tipo="success")
 
     def _importar_excel(self):
         if not self._confirmar_cambios_pendientes("importar un archivo Excel"):
@@ -2411,6 +2633,59 @@ class GestorNotasApp(ctk.CTk):
         if renderizar and cambio and self.asignatura_actual:
             self._renderizar_tabla()
 
+    def _establecer_filtro_estado(self, estado):
+        if self.filtro_estado == estado:
+            return
+        self.filtro_estado = estado
+        self._refrescar_estilos_filtro()
+        if self.asignatura_actual:
+            self._renderizar_tabla()
+
+    def _refrescar_estilos_filtro(self):
+        activos = {
+            "todos": (PALETTE["primary_soft"], PALETTE["primary_text"]),
+            "aprobados": (PALETTE["success_bg"], PALETTE["success_text"]),
+            "suspensos": (PALETTE["danger_bg"], PALETTE["danger_text"]),
+        }
+        for clave, btn in self._botones_filtro.items():
+            if clave == self.filtro_estado:
+                bg, fg = activos[clave]
+                btn.configure(fg_color=bg, text_color=fg, font=font(12, "bold"))
+            else:
+                btn.configure(
+                    fg_color="transparent",
+                    text_color=PALETTE["text_secondary"],
+                    font=font(12),
+                )
+
+    def _limpiar_todos_filtros(self):
+        self._limpiar_busqueda(renderizar=False)
+        self.filtro_estado = "todos"
+        self._refrescar_estilos_filtro()
+        if self.asignatura_actual:
+            self._renderizar_tabla()
+
+    def _alternar_orden(self, columna):
+        if self.orden_columna != columna:
+            self.orden_columna = columna
+            # Alfabético empieza A→Z; numérico empieza mayor→menor
+            self.orden_asc = True if columna == "nombre" else False
+        else:
+            por_defecto_asc = True if columna == "nombre" else False
+            if self.orden_asc == por_defecto_asc:
+                self.orden_asc = not self.orden_asc
+            else:
+                # Tercer clic vuelve al orden original
+                self.orden_columna = None
+                self.orden_asc = True
+        if self.asignatura_actual:
+            self._renderizar_tabla()
+
+    def _sufijo_orden(self, columna):
+        if self.orden_columna != columna:
+            return ""
+        return " ▲" if self.orden_asc else " ▼"
+
     # -----------------------------------------------------------------------
     # Cálculos y KPIs
     # -----------------------------------------------------------------------
@@ -2532,11 +2807,33 @@ class GestorNotasApp(ctk.CTk):
             return
 
         filtro = normalizar_texto(self._texto_busqueda.strip())
-        filtrados = [
-            (idx_real, al)
-            for idx_real, al in enumerate(self.alumnos)
-            if not filtro or filtro in normalizar_texto(al["nombre"])
-        ]
+        filtrados = []
+        for idx_real, al in enumerate(self.alumnos):
+            if filtro and filtro not in normalizar_texto(al["nombre"]):
+                continue
+            media_al, aporte_al = self._calcular_resultados_alumno(al["notas"])
+            if self.filtro_estado == "aprobados" and media_al < 5.0:
+                continue
+            if self.filtro_estado == "suspensos" and media_al >= 5.0:
+                continue
+            filtrados.append((idx_real, al, media_al, aporte_al))
+
+        # Ordenación de vista (sin alterar el orden base de self.alumnos)
+        if self.orden_columna == "nombre":
+            filtrados.sort(
+                key=lambda item: normalizar_texto(item[1]["nombre"]),
+                reverse=not self.orden_asc,
+            )
+        elif self.orden_columna == "media":
+            filtrados.sort(key=lambda item: item[2], reverse=not self.orden_asc)
+        elif self.orden_columna == "aporte":
+            filtrados.sort(key=lambda item: item[3], reverse=not self.orden_asc)
+        elif isinstance(self.orden_columna, tuple) and self.orden_columna[0] == "eval":
+            ev_nom_ord = self.orden_columna[1]
+            filtrados.sort(
+                key=lambda item: item[1]["notas"].get(ev_nom_ord, 0.0),
+                reverse=not self.orden_asc,
+            )
 
         self._actualizar_kpis(mostrados=len(filtrados))
 
@@ -2550,11 +2847,24 @@ class GestorNotasApp(ctk.CTk):
             return
 
         if not filtrados:
+            if self.filtro_estado == "suspensos" and not filtro:
+                titulo_v, sub_v = (
+                    "Sin alumnos suspensos",
+                    "Todos los alumnos tienen una media igual o superior a 5.00.",
+                )
+            elif self.filtro_estado == "aprobados" and not filtro:
+                titulo_v, sub_v = (
+                    "Sin alumnos aprobados",
+                    "Todavía no hay alumnos con una media igual o superior a 5.00.",
+                )
+            else:
+                titulo_v = "Sin coincidencias"
+                sub_v = "Ningún alumno coincide con los filtros actuales."
             self._mostrar_estado_vacio(
-                "Sin coincidencias",
-                f"Ningún alumno coincide con «{self._texto_busqueda.strip()}».",
-                boton_texto="Limpiar búsqueda",
-                boton_cmd=self._limpiar_busqueda,
+                titulo_v,
+                sub_v,
+                boton_texto="Ver todos",
+                boton_cmd=self._limpiar_todos_filtros,
             )
             return
 
@@ -2567,35 +2877,48 @@ class GestorNotasApp(ctk.CTk):
         col_aporte = len(self.evaluaciones) + 2
         col_borrar = len(self.evaluaciones) + 3
 
-        # --- CABECERA DIFERENCIADA ---
+        # --- CABECERA DIFERENCIADA (con ordenación al hacer clic) ---
         hdr_row = ctk.CTkFrame(
             self.tabla.inner, fg_color=PALETTE["header_table"], corner_radius=0
         )
         hdr_row.pack(fill="x")
         self._configurar_columnas_fila(hdr_row, anchos_eval)
 
-        ctk.CTkLabel(
+        lbl_h_nom = ctk.CTkLabel(
             hdr_row,
-            text="ALUMNO",
+            text=f"ALUMNO{self._sufijo_orden('nombre')}",
             font=font(11, "bold"),
-            text_color=PALETTE["text_secondary"],
+            text_color=(
+                PALETTE["primary_text"]
+                if self.orden_columna == "nombre"
+                else PALETTE["text_secondary"]
+            ),
             anchor="w",
-        ).grid(row=0, column=0, padx=(18, 8), pady=12, sticky="ew")
+            cursor="hand2",
+        )
+        lbl_h_nom.grid(row=0, column=0, padx=(18, 8), pady=12, sticky="ew")
+        lbl_h_nom.bind("<Button-1>", lambda _e: self._alternar_orden("nombre"))
 
         for idx, ev in enumerate(self.evaluaciones, start=1):
-            celda_h = ctk.CTkFrame(hdr_row, fg_color="transparent", width=anchos_eval[idx - 1])
+            col_key = ("eval", ev["nombre"])
+            activa_ord = self.orden_columna == col_key
+            celda_h = ctk.CTkFrame(
+                hdr_row, fg_color="transparent", width=anchos_eval[idx - 1], cursor="hand2"
+            )
             celda_h.grid(row=0, column=idx, padx=4, pady=8, sticky="n")
 
-            ctk.CTkLabel(
+            lbl_ev = ctk.CTkLabel(
                 celda_h,
-                text=ev["nombre"],
+                text=f"{ev['nombre']}{self._sufijo_orden(col_key)}",
                 font=font(12, "bold"),
-                text_color=PALETTE["text"],
+                text_color=PALETTE["primary_text"] if activa_ord else PALETTE["text"],
                 wraplength=anchos_eval[idx - 1] - 12,
                 justify="center",
-            ).pack()
+                cursor="hand2",
+            )
+            lbl_ev.pack()
 
-            ctk.CTkLabel(
+            lbl_pct = ctk.CTkLabel(
                 celda_h,
                 text=f"{formatear_numero(ev['peso'])}%",
                 font=font(10, "bold"),
@@ -2604,30 +2927,56 @@ class GestorNotasApp(ctk.CTk):
                 corner_radius=6,
                 padx=7,
                 pady=1,
-            ).pack(pady=(3, 0))
+                cursor="hand2",
+            )
+            lbl_pct.pack(pady=(3, 0))
 
-        # Cabecera Media Tu Parte
-        h_med = ctk.CTkFrame(hdr_row, fg_color="transparent")
+            for w_h in (celda_h, lbl_ev, lbl_pct):
+                w_h.bind("<Button-1>", lambda _e, ck=col_key: self._alternar_orden(ck))
+
+        # Cabecera Media Tu Parte (ordenable)
+        h_med = ctk.CTkFrame(hdr_row, fg_color="transparent", cursor="hand2")
         h_med.grid(row=0, column=col_media, padx=6, pady=8)
-        ctk.CTkLabel(
-            h_med, text="Media Tu Parte", font=font(12, "bold"), text_color=PALETTE["text"]
-        ).pack()
-        ctk.CTkLabel(
-            h_med, text="Sobre 10", font=font(10), text_color=PALETTE["text_muted"]
-        ).pack()
+        lbl_hm1 = ctk.CTkLabel(
+            h_med,
+            text=f"Media Tu Parte{self._sufijo_orden('media')}",
+            font=font(12, "bold"),
+            text_color=(
+                PALETTE["primary_text"] if self.orden_columna == "media" else PALETTE["text"]
+            ),
+            cursor="hand2",
+        )
+        lbl_hm1.pack()
+        lbl_hm2 = ctk.CTkLabel(
+            h_med, text="Sobre 10", font=font(10), text_color=PALETTE["text_muted"], cursor="hand2"
+        )
+        lbl_hm2.pack()
+        for w_h in (h_med, lbl_hm1, lbl_hm2):
+            w_h.bind("<Button-1>", lambda _e: self._alternar_orden("media"))
 
-        # Cabecera Aporte Total
-        h_apo = ctk.CTkFrame(hdr_row, fg_color="transparent")
+        # Cabecera Aporte Total (ordenable)
+        h_apo = ctk.CTkFrame(hdr_row, fg_color="transparent", cursor="hand2")
         h_apo.grid(row=0, column=col_aporte, padx=6, pady=8)
-        ctk.CTkLabel(
-            h_apo, text="Aporte Total", font=font(12, "bold"), text_color=PALETTE["text"]
-        ).pack()
-        ctk.CTkLabel(
+        lbl_ha1 = ctk.CTkLabel(
+            h_apo,
+            text=f"Aporte Total{self._sufijo_orden('aporte')}",
+            font=font(12, "bold"),
+            text_color=(
+                PALETTE["primary_text"] if self.orden_columna == "aporte" else PALETTE["text"]
+            ),
+            cursor="hand2",
+        )
+        lbl_ha1.pack()
+        lbl_ha2 = ctk.CTkLabel(
             h_apo,
             text=f"Sobre {peso_total / 10.0:.1f} pts",
             font=font(10),
             text_color=PALETTE["text_muted"],
-        ).pack()
+            cursor="hand2",
+        )
+        lbl_ha2.pack()
+        for w_h in (h_apo, lbl_ha1, lbl_ha2):
+            w_h.bind("<Button-1>", lambda _e: self._alternar_orden("aporte"))
 
         ctk.CTkFrame(self.tabla.inner, height=1, fg_color=PALETTE["border"]).pack(fill="x")
 
@@ -2638,7 +2987,7 @@ class GestorNotasApp(ctk.CTk):
             "Control_L", "Control_R", "Alt_L", "Alt_R", "Escape",
         }
 
-        for vis_idx, (real_idx, al) in enumerate(filtrados):
+        for vis_idx, (real_idx, al, _m_init, _a_init) in enumerate(filtrados):
             row_bg = PALETTE["row_alt"] if vis_idx % 2 == 1 else PALETTE["card"]
             fila = ctk.CTkFrame(self.tabla.inner, fg_color=row_bg, corner_radius=0)
             fila.pack(fill="x")
