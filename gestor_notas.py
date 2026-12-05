@@ -1,6 +1,8 @@
 import ctypes
+from datetime import datetime
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,9 +20,11 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 # ---------------------------------------------------------------------------
 # Configuración global, versión y rutas
 # ---------------------------------------------------------------------------
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 GITHUB_REPO = "josesuarezfel/cuaderno-del-profesor"
 GITHUB_API_LATEST = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+MAX_BACKUPS = 5
+MAX_UNDO_STEPS = 30
 
 ctk.set_appearance_mode("Light")
 ctk.set_default_color_theme("blue")
@@ -1156,6 +1160,113 @@ class DialogoEditarPruebas(BaseModalDialog):
         self.cerrar((nuevas_evals, mapeo_nombres))
 
 
+class DialogoHistorial(BaseModalDialog):
+    """Diálogo Fluent para consultar y restaurar copias automáticas recientes."""
+
+    def __init__(self, parent, asignatura, respaldos):
+        super().__init__(
+            parent,
+            titulo="Historial y restauración",
+            subtitulo=(
+                f"Últimas copias automáticas de «{asignatura}» "
+                f"(se conservan hasta {MAX_BACKUPS} versiones anteriores al guardar)."
+            ),
+            ancho=540,
+            alto=420,
+        )
+
+        if not respaldos:
+            cont = ctk.CTkFrame(self.body, fg_color="transparent")
+            cont.pack(expand=True, pady=48)
+            ctk.CTkLabel(
+                cont,
+                text="Todavía no hay copias anteriores",
+                font=font(14, "bold"),
+                text_color=PALETTE["text"],
+            ).pack()
+            ctk.CTkLabel(
+                cont,
+                text=(
+                    "Cada vez que guardes cambios en esta asignatura,\n"
+                    "la versión anterior se guardará automáticamente aquí."
+                ),
+                font=font(12),
+                text_color=PALETTE["text_muted"],
+                justify="center",
+            ).pack(pady=(6, 0))
+        else:
+            lista = ctk.CTkScrollableFrame(
+                self.body,
+                fg_color=PALETTE["subtle"],
+                border_width=1,
+                border_color=PALETTE["border"],
+                corner_radius=8,
+                scrollbar_button_color=PALETTE["scroll_thumb"],
+                scrollbar_button_hover_color=PALETTE["scroll_hover"],
+            )
+            lista.pack(fill="both", expand=True, pady=(4, 0))
+
+            for idx, item in enumerate(respaldos):
+                fila = ctk.CTkFrame(
+                    lista,
+                    fg_color=PALETTE["card"],
+                    border_width=1,
+                    border_color=PALETTE["border"],
+                    corner_radius=8,
+                )
+                fila.pack(fill="x", padx=4, pady=4)
+
+                info_izq = ctk.CTkFrame(fila, fg_color="transparent")
+                info_izq.pack(side="left", fill="both", expand=True, padx=12, pady=9)
+
+                cab = ctk.CTkFrame(info_izq, fg_color="transparent")
+                cab.pack(fill="x")
+                ctk.CTkLabel(
+                    cab,
+                    text=item["fecha_str"],
+                    font=font(13, "bold"),
+                    text_color=PALETTE["text"],
+                    anchor="w",
+                ).pack(side="left")
+
+                if idx == 0:
+                    ctk.CTkLabel(
+                        cab,
+                        text="Más reciente",
+                        font=font(10, "bold"),
+                        fg_color=PALETTE["primary_soft"],
+                        text_color=PALETTE["primary_text"],
+                        corner_radius=5,
+                        padx=6,
+                        pady=1,
+                    ).pack(side="left", padx=(8, 0))
+
+                ctk.CTkLabel(
+                    info_izq,
+                    text=item["resumen"],
+                    font=font(11),
+                    text_color=PALETTE["text_muted"],
+                    anchor="w",
+                ).pack(fill="x", pady=(2, 0))
+
+                ctk.CTkButton(
+                    fila,
+                    text="Restaurar",
+                    width=92,
+                    height=30,
+                    corner_radius=7,
+                    font=font(12, "bold"),
+                    fg_color=PALETTE["btn_sec_bg"],
+                    hover_color=PALETTE["primary_soft"],
+                    border_width=1,
+                    border_color=PALETTE["btn_sec_border"],
+                    text_color=PALETTE["primary_text"],
+                    command=lambda r=item: self.cerrar(r),
+                ).pack(side="right", padx=10, pady=10)
+
+        self.boton_secundario("Cerrar", self.cerrar, width=95).pack(side="right")
+
+
 def parsear_version(tag):
     limpio = str(tag or "").strip().lstrip("vV")
     partes = []
@@ -1415,6 +1526,7 @@ class GestorNotasApp(ctk.CTk):
         self.filtro_estado = "todos"   # "todos" | "aprobados" | "suspensos"
         self.orden_columna = None      # None | "nombre" | "media" | "aporte" | ("eval", str)
         self.orden_asc = True
+        self._historial_undo = []      # [(evals, alumnos, descripcion), ...]
         self._actualizacion_disponible = None
 
         self._construir_interfaz()
@@ -1607,7 +1719,7 @@ class GestorNotasApp(ctk.CTk):
 
         ctk.CTkLabel(
             footer,
-            text="Enter / ↑↓ navegar  ·  Doble clic en nombre para renombrar  ·  Ctrl+S guardar  ·  Coma o punto decimal",
+            text="Enter / ↑↓ navegar  ·  Doble clic renombrar  ·  Ctrl+Z deshacer  ·  Ctrl+S guardar",
             font=font(11),
             text_color=PALETTE["text_muted"],
             anchor="w",
@@ -1757,9 +1869,14 @@ class GestorNotasApp(ctk.CTk):
         self.btn_add_prueba.pack(side="left", padx=(0, 8))
 
         self.btn_edit_pruebas = self._crear_boton_secundario(
-            toolbar, "Editar pruebas y pesos", self._editar_evaluaciones_dialogo, width=162
+            toolbar, "Editar pruebas y pesos", self._editar_evaluaciones_dialogo, width=158
         )
-        self.btn_edit_pruebas.pack(side="left")
+        self.btn_edit_pruebas.pack(side="left", padx=(0, 8))
+
+        self.btn_historial = self._crear_boton_secundario(
+            toolbar, "Historial", self._abrir_historial, width=84
+        )
+        self.btn_historial.pack(side="left")
 
         # Buscador instantáneo con botón limpiar
         search_box = ctk.CTkFrame(
@@ -1903,11 +2020,195 @@ class GestorNotasApp(ctk.CTk):
     def _vincular_atajos(self):
         self.bind_all("<Control-s>", lambda _e: self._atajo_guardar())
         self.bind_all("<Control-S>", lambda _e: self._atajo_guardar())
+        self.bind_all("<Control-z>", lambda _e: self._atajo_deshacer())
+        self.bind_all("<Control-Z>", lambda _e: self._atajo_deshacer())
 
     def _atajo_guardar(self):
         if self.asignatura_actual:
             self._guardar_excel()
         return "break"
+
+    def _atajo_deshacer(self):
+        # No interferir si hay un diálogo modal abierto o el foco está en el buscador
+        if self.grab_current() is not None:
+            return
+        try:
+            enfocado = self.focus_get()
+            if enfocado == self.entry_buscar._entry:
+                return
+        except Exception:
+            pass
+        if self.asignatura_actual:
+            self._deshacer()
+            return "break"
+
+    # -----------------------------------------------------------------------
+    # Deshacer (Ctrl+Z) y copias de seguridad automáticas (Historial)
+    # -----------------------------------------------------------------------
+    def _capturar_estado(self):
+        evals_copia = [{"nombre": e["nombre"], "peso": e["peso"]} for e in self.evaluaciones]
+        alumnos_copia = [
+            {"nombre": a["nombre"], "notas": dict(a["notas"])} for a in self.alumnos
+        ]
+        return evals_copia, alumnos_copia
+
+    def _registrar_undo(self, descripcion, estado=None):
+        ev_c, al_c = estado if estado is not None else self._capturar_estado()
+        self._historial_undo.append((ev_c, al_c, descripcion))
+        if len(self._historial_undo) > MAX_UNDO_STEPS:
+            self._historial_undo.pop(0)
+
+    def _deshacer(self):
+        if not self._historial_undo:
+            self._mostrar_toast("Nada que deshacer", tipo="info", duracion_ms=2000)
+            return
+        ev_prev, al_prev, desc = self._historial_undo.pop()
+        self.evaluaciones = ev_prev
+        self.alumnos = al_prev
+        self._marcar_sin_guardar(True)
+        self._renderizar_tabla()
+        self._mostrar_toast(f"Deshecho: {desc}", tipo="info")
+
+    def _carpeta_backups_asignatura(self, nombre):
+        return os.path.join(CARPETA_DATOS, ".backups", nombre)
+
+    def _crear_respaldo_archivo(self, nombre, ruta_origen):
+        if not ruta_origen or not os.path.exists(ruta_origen):
+            return
+        carpeta_bk = self._carpeta_backups_asignatura(nombre)
+        try:
+            os.makedirs(carpeta_bk, exist_ok=True)
+            existentes = sorted(
+                (f for f in os.listdir(carpeta_bk) if f.endswith(".xlsx")),
+                reverse=True,
+            )
+            with open(ruta_origen, "rb") as f_act:
+                bytes_actual = f_act.read()
+            # Evitar duplicados idénticos si el archivo no cambió desde la última copia
+            if existentes:
+                ultimo_path = os.path.join(carpeta_bk, existentes[0])
+                try:
+                    with open(ultimo_path, "rb") as f_ult:
+                        if f_ult.read() == bytes_actual:
+                            return
+                except Exception:
+                    pass
+
+            marca = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
+            destino = os.path.join(carpeta_bk, f"{marca}.xlsx")
+            shutil.copy2(ruta_origen, destino)
+
+            # Conservar solo las últimas MAX_BACKUPS versiones
+            todos = sorted(
+                (f for f in os.listdir(carpeta_bk) if f.endswith(".xlsx")),
+                reverse=True,
+            )
+            for antiguo in todos[MAX_BACKUPS:]:
+                try:
+                    os.remove(os.path.join(carpeta_bk, antiguo))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _inspeccionar_resumen_excel(self, ruta):
+        tam_kb = max(os.path.getsize(ruta) / 1024.0, 0.1)
+        try:
+            wb = openpyxl.load_workbook(ruta, data_only=True, read_only=True)
+            try:
+                ws = wb.active
+                filas = list(ws.iter_rows(values_only=True))
+            finally:
+                wb.close()
+            if not filas:
+                return f"{tam_kb:.1f} KB"
+            cab = filas[0]
+            n_pruebas = 0
+            for val in cab[1:]:
+                if not val:
+                    continue
+                s = str(val).strip()
+                if s.startswith("Media ") or s.startswith("Aporte "):
+                    break
+                n_pruebas += 1
+            n_alumnos = sum(1 for r in filas[2:] if r and r[0] and str(r[0]).strip())
+            t_al = "1 alumno" if n_alumnos == 1 else f"{n_alumnos} alumnos"
+            t_pr = "1 prueba" if n_pruebas == 1 else f"{n_pruebas} pruebas"
+            return f"{t_al} · {t_pr} · {tam_kb:.1f} KB"
+        except Exception:
+            return f"{tam_kb:.1f} KB"
+
+    def _listar_respaldos(self, nombre):
+        carpeta_bk = self._carpeta_backups_asignatura(nombre)
+        if not os.path.isdir(carpeta_bk):
+            return []
+        archivos = sorted(
+            (f for f in os.listdir(carpeta_bk) if f.endswith(".xlsx")),
+            reverse=True,
+        )
+        respaldos = []
+        for fname in archivos[:MAX_BACKUPS]:
+            ruta = os.path.join(carpeta_bk, fname)
+            base = fname[:-5]
+            try:
+                dt = datetime.strptime(base[:15], "%Y%m%d_%H%M%S")
+                fecha_str = dt.strftime("%d/%m/%Y · %H:%M:%S")
+            except ValueError:
+                dt = datetime.fromtimestamp(os.path.getmtime(ruta))
+                fecha_str = dt.strftime("%d/%m/%Y · %H:%M:%S")
+            respaldos.append(
+                {
+                    "ruta": ruta,
+                    "fecha_str": fecha_str,
+                    "resumen": self._inspeccionar_resumen_excel(ruta),
+                }
+            )
+        return respaldos
+
+    def _abrir_historial(self):
+        if not self.asignatura_actual:
+            self._mostrar_toast("No hay ninguna asignatura seleccionada", tipo="warning")
+            return
+        nombre = self.asignatura_actual
+        respaldos = self._listar_respaldos(nombre)
+        elegido = DialogoHistorial(self, nombre, respaldos).esperar()
+        if not elegido:
+            return
+
+        confirm = DialogoConfirmar(
+            self,
+            titulo="Restaurar versión anterior",
+            mensaje=(
+                f"¿Seguro que quieres restaurar la copia del {elegido['fecha_str']}?\n"
+                "Se guardará primero una copia de tu versión actual por seguridad."
+            ),
+            texto_confirmar="Restaurar",
+            texto_cancelar="Cancelar",
+        ).esperar()
+        if confirm != "confirmar":
+            return
+
+        ruta_actual = os.path.join(CARPETA_DATOS, f"{nombre}.xlsx")
+        self._crear_respaldo_archivo(nombre, ruta_actual)
+        try:
+            shutil.copy2(elegido["ruta"], ruta_actual)
+        except PermissionError:
+            DialogoMensaje(
+                self,
+                "Archivo en uso",
+                f"No se pudo restaurar «{nombre}.xlsx» porque está abierto en Excel.\n"
+                "Ciérralo en Excel e inténtalo de nuevo.",
+                tipo="error",
+            ).esperar()
+            return
+        except Exception as e:
+            DialogoMensaje(
+                self, "Error al restaurar", f"No se pudo restaurar la copia:\n{e}", tipo="error"
+            ).esperar()
+            return
+
+        self._cargar_asignatura(nombre)
+        self._mostrar_toast(f"Restaurada versión del {elegido['fecha_str']}", tipo="success")
 
     # -----------------------------------------------------------------------
     # Tema, estado de guardado y notificaciones toast
@@ -2119,16 +2420,23 @@ class GestorNotasApp(ctk.CTk):
             self.btn_eliminar_asignatura.configure(
                 state="normal", text_color=PALETTE["btn_sec_text"]
             )
+            self.btn_historial.configure(
+                state="normal", text_color=PALETTE["btn_sec_text"]
+            )
             objetivo = seleccionar if seleccionar in archivos else archivos[0]
             self._cargar_asignatura(objetivo)
         else:
             self.asignatura_actual = None
             self.evaluaciones = []
             self.alumnos = []
+            self._historial_undo = []
             self.btn_duplicar_asignatura.configure(
                 state="disabled", text_color=PALETTE["text_muted"]
             )
             self.btn_eliminar_asignatura.configure(
+                state="disabled", text_color=PALETTE["text_muted"]
+            )
+            self.btn_historial.configure(
                 state="disabled", text_color=PALETTE["text_muted"]
             )
             self._marcar_sin_guardar(False)
@@ -2167,6 +2475,7 @@ class GestorNotasApp(ctk.CTk):
         self.filtro_estado = "todos"
         self.orden_columna = None
         self.orden_asc = True
+        self._historial_undo = []
         self._refrescar_estilos_filtro()
         self._marcar_sin_guardar(False)
         self.lbl_archivo_activo.configure(text=f"Archivo: {nombre}.xlsx")
@@ -2510,6 +2819,8 @@ class GestorNotasApp(ctk.CTk):
         ws.views.sheetView[0].showGridLines = True
 
         ruta_salida = os.path.join(CARPETA_DATOS, f"{self.asignatura_actual}.xlsx")
+        # Guardar copia automática de la versión anterior antes de sobreescribir
+        self._crear_respaldo_archivo(self.asignatura_actual, ruta_salida)
         try:
             wb.save(ruta_salida)
         except PermissionError:
@@ -2541,6 +2852,7 @@ class GestorNotasApp(ctk.CTk):
         lineas = DialogoAnadirAlumnos(self).esperar()
         if not lineas:
             return
+        self._registrar_undo("añadir alumnos")
         for nombre in lineas:
             notas_init = {ev["nombre"]: 0.0 for ev in self.evaluaciones}
             self.alumnos.append({"nombre": nombre, "notas": notas_init})
@@ -2562,6 +2874,7 @@ class GestorNotasApp(ctk.CTk):
             peligro=True,
         ).esperar()
         if res == "confirmar":
+            self._registrar_undo(f"eliminar a {nombre}")
             self.alumnos.pop(indice_real)
             self._marcar_sin_guardar(True)
             self._renderizar_tabla()
@@ -2574,6 +2887,7 @@ class GestorNotasApp(ctk.CTk):
         nueva = DialogoNuevaPrueba(self, self.evaluaciones).esperar()
         if not nueva:
             return
+        self._registrar_undo(f"añadir prueba «{nueva['nombre']}»")
         self.evaluaciones.append(nueva)
         for al in self.alumnos:
             al["notas"][nueva["nombre"]] = 0.0
@@ -2591,6 +2905,7 @@ class GestorNotasApp(ctk.CTk):
         resultado = DialogoEditarPruebas(self, self.evaluaciones).esperar()
         if resultado is None:
             return
+        self._registrar_undo("editar pruebas y pesos")
         nuevas_evals, mapeo_nombres = resultado
         for al in self.alumnos:
             nuevas_notas = {}
@@ -3072,10 +3387,14 @@ class GestorNotasApp(ctk.CTk):
                 ent.insert(0, formatear_numero(nota_inicial))
                 ent.grid(row=0, column=col_i + 1, padx=6, pady=7)
 
-                def on_focus_in(_e, widget=ent):
-                    widget.configure(border_color=PALETTE["input_focus"], border_width=2)
+                sesion_edicion = {"estado": None, "registrado": False}
 
-                def on_focus_out(_e, widget=ent, alumno=al, ev_nom=ev["nombre"]):
+                def on_focus_in(_e, widget=ent, ses=sesion_edicion):
+                    widget.configure(border_color=PALETTE["input_focus"], border_width=2)
+                    ses["estado"] = self._capturar_estado()
+                    ses["registrado"] = False
+
+                def on_focus_out(_e, widget=ent, alumno=al, ev_nom=ev["nombre"], ses=sesion_edicion):
                     txt = widget.get().replace(",", ".").strip()
                     try:
                         val = float(txt) if txt != "" else 0.0
@@ -3085,6 +3404,9 @@ class GestorNotasApp(ctk.CTk):
                             widget.delete(0, "end")
                             widget.insert(0, "0")
                             if alumno["notas"].get(ev_nom, 0.0) != 0.0:
+                                if not ses["registrado"]:
+                                    self._registrar_undo(f"nota en {ev_nom}", ses["estado"])
+                                    ses["registrado"] = True
                                 alumno["notas"][ev_nom] = 0.0
                                 self._marcar_sin_guardar(True)
                     except ValueError:
@@ -3096,6 +3418,7 @@ class GestorNotasApp(ctk.CTk):
                     alumno=al,
                     ev_nom=ev["nombre"],
                     cb=actualizar_fila,
+                    ses=sesion_edicion,
                 ):
                     if event.keysym in teclas_ignorar:
                         return
@@ -3117,6 +3440,9 @@ class GestorNotasApp(ctk.CTk):
 
                     anterior = alumno["notas"].get(ev_nom, 0.0)
                     if abs(val - anterior) > 1e-9:
+                        if not ses["registrado"]:
+                            self._registrar_undo(f"nota en {ev_nom}", ses["estado"])
+                            ses["registrado"] = True
                         alumno["notas"][ev_nom] = val
                         self._marcar_sin_guardar(True)
                         cb()
@@ -3217,6 +3543,7 @@ class GestorNotasApp(ctk.CTk):
             nuevo = ent.get().strip()
             ent.destroy()
             if guardar and nuevo and nuevo != alumno["nombre"]:
+                self._registrar_undo(f"renombrar a {alumno['nombre']}")
                 alumno["nombre"] = nuevo
                 lbl_nom.configure(text=nuevo)
                 self._marcar_sin_guardar(True)
