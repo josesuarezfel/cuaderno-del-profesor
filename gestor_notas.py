@@ -20,7 +20,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 # ---------------------------------------------------------------------------
 # Configuración global, versión y rutas
 # ---------------------------------------------------------------------------
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 GITHUB_REPO = "josesuarezfel/cuaderno-del-profesor"
 GITHUB_API_LATEST = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 MAX_BACKUPS = 5
@@ -332,7 +332,6 @@ class BaseModalDialog(ctk.CTkToplevel):
 
         self._ancho = ancho
         self._alto = alto
-        self._centrar(ancho, alto)
         aplicar_icono_ventana(self)
         sincronizar_barra_titulo_windows(self, ctk.get_appearance_mode().lower() == "dark")
 
@@ -346,9 +345,9 @@ class BaseModalDialog(ctk.CTkToplevel):
         )
         self.card.pack(fill="both", expand=True, padx=16, pady=16)
 
-        # Cabecera del diálogo
+        # Cabecera del diálogo (arriba)
         hdr = ctk.CTkFrame(self.card, fg_color="transparent")
-        hdr.pack(fill="x", padx=20, pady=(18, 8))
+        hdr.pack(side="top", fill="x", padx=20, pady=(18, 6))
 
         ctk.CTkLabel(
             hdr,
@@ -366,11 +365,15 @@ class BaseModalDialog(ctk.CTkToplevel):
                 text_color=PALETTE["text_muted"],
                 anchor="w",
                 justify="left",
-                wraplength=ancho - 72,
-            ).pack(fill="x", pady=(3, 0))
+                wraplength=ancho - 76,
+            ).pack(fill="x", pady=(4, 0))
 
-        self.body = ctk.CTkFrame(self.card, fg_color="transparent")
-        self.body.pack(fill="both", expand=True, padx=20, pady=(4, 8))
+        # Pie y divisor empaquetados con side="bottom" ANTES del body para nunca recortarse
+        self.footer = ctk.CTkFrame(self.card, fg_color="transparent")
+        self.footer.pack(side="bottom", fill="x", padx=20, pady=(12, 16))
+
+        self._footer_divider = ctk.CTkFrame(self.card, height=1, fg_color=PALETTE["divider"])
+        self._footer_divider.pack(side="bottom", fill="x", padx=20)
 
         self.lbl_error = ctk.CTkLabel(
             self.card,
@@ -378,38 +381,69 @@ class BaseModalDialog(ctk.CTkToplevel):
             font=font(12),
             text_color=PALETTE["danger_text"],
             anchor="w",
+            justify="left",
+            wraplength=ancho - 76,
         )
-        self.lbl_error.pack(fill="x", padx=20, pady=(0, 4))
+        self._error_visible = False
 
-        ctk.CTkFrame(self.card, height=1, fg_color=PALETTE["divider"]).pack(fill="x", padx=20)
-
-        self.footer = ctk.CTkFrame(self.card, fg_color="transparent")
-        self.footer.pack(fill="x", padx=20, pady=(12, 16))
+        # Cuerpo principal
+        self.body = ctk.CTkFrame(self.card, fg_color="transparent")
+        self.body.pack(side="top", fill="both", expand=True, padx=20, pady=(4, 12))
 
         self.bind("<Escape>", lambda _e: self.cerrar())
         self.protocol("WM_DELETE_WINDOW", self.cerrar)
+        self.after_idle(self._ajustar_y_centrar)
+
+    def _escala_ventana(self):
+        try:
+            return float(self._get_window_scaling())
+        except Exception:
+            return 1.0
+
+    def _ajustar_y_centrar(self):
+        if not self.winfo_exists():
+            return
+        self.update_idletasks()
+        escala = max(self._escala_ventana(), 0.5)
+        req_h_logico = int(self.winfo_reqheight() / escala) + 12
+        req_w_logico = int(self.winfo_reqwidth() / escala)
+        ancho_final = max(self._ancho, req_w_logico)
+        alto_final = max(self._alto, req_h_logico)
+        self._centrar(ancho_final, alto_final)
 
     def _centrar(self, ancho, alto):
         self.update_idletasks()
+        escala = max(self._escala_ventana(), 0.5)
+        ancho_px = int(ancho * escala)
+        alto_px = int(alto * escala)
         try:
             px = self.parent.winfo_rootx()
             py = self.parent.winfo_rooty()
             pw = self.parent.winfo_width()
             ph = self.parent.winfo_height()
-            x = px + max((pw - ancho) // 2, 0)
-            y = py + max((ph - alto) // 2, 0)
+            x = px + max((pw - ancho_px) // 2, 0)
+            y = py + max((ph - alto_px) // 2, 0)
         except Exception:
             sw = self.winfo_screenwidth()
             sh = self.winfo_screenheight()
-            x = (sw - ancho) // 2
-            y = (sh - alto) // 2
+            x = max((sw - ancho_px) // 2, 0)
+            y = max((sh - alto_px) // 2, 0)
         self.geometry(f"{ancho}x{alto}+{x}+{y}")
 
     def mostrar_error(self, texto):
         self.lbl_error.configure(text=texto)
+        if not self._error_visible:
+            self.lbl_error.pack(
+                side="bottom", fill="x", padx=20, pady=(0, 8), after=self._footer_divider
+            )
+            self._error_visible = True
+            self._ajustar_y_centrar()
 
     def limpiar_error(self):
         self.lbl_error.configure(text="")
+        if self._error_visible:
+            self.lbl_error.pack_forget()
+            self._error_visible = False
 
     def boton_primario(self, texto, comando, peligro=False, width=130):
         fg = PALETTE["danger_btn"] if peligro else PALETTE["primary"]
@@ -452,6 +486,7 @@ class BaseModalDialog(ctk.CTkToplevel):
         self.destroy()
 
     def esperar(self):
+        self._ajustar_y_centrar()
         self.focus_force()
         self.wait_window()
         return self.resultado
@@ -1587,7 +1622,7 @@ class GestorNotasApp(ctk.CTk):
 
         self.combo_asignaturas = ctk.CTkComboBox(
             left_grp,
-            width=195,
+            width=218,
             height=34,
             corner_radius=8,
             border_width=1,
